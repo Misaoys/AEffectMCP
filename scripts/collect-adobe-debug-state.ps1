@@ -45,7 +45,12 @@ function Get-FileFingerprint {
         $fingerprint.exists = $true
         $fingerprint.length = $item.Length
         $fingerprint.lastWriteTime = $item.LastWriteTime.ToString("o")
-        $fingerprint.sha256 = (Get-FileHash -LiteralPath $PathValue -Algorithm SHA256 -ErrorAction Stop).Hash
+        $stream = [System.IO.File]::OpenRead($item.FullName)
+        try {
+            $algorithm = [System.Security.Cryptography.SHA256]::Create()
+            try { $fingerprint.sha256 = ([BitConverter]::ToString($algorithm.ComputeHash($stream))).Replace('-', '') }
+            finally { $algorithm.Dispose() }
+        } finally { $stream.Dispose() }
     } catch {
         $fingerprint.error = $_.Exception.Message
     }
@@ -137,6 +142,8 @@ function Compare-RelativeFiles {
             $status = "missingSource"
         } elseif (-not $target.exists) {
             $status = "missingTarget"
+        } elseif ($source.fingerprint.error -or $target.fingerprint.error -or -not $source.fingerprint.sha256 -or -not $target.fingerprint.sha256) {
+            $status = "unavailable"
         } else {
             $sha256Match = $source.fingerprint.sha256 -eq $target.fingerprint.sha256
             $status = if ($sha256Match) { "match" } else { "mismatch" }
@@ -559,7 +566,7 @@ if ($fileParity.requestedPaths.Count -eq 0) {
 } elseif ([string]::IsNullOrWhiteSpace($extensionResolved)) {
     $fileParity.unavailableReason = "ExtensionRoot does not resolve to an existing directory."
 } else {
-    $fileParity.comparisons = Compare-RelativeFiles -SourceRoot $repoResolved -TargetRoot $extensionResolved -RelativePaths $CompareRelativePath
+    $fileParity.comparisons = @(Compare-RelativeFiles -SourceRoot $repoResolved -TargetRoot $extensionResolved -RelativePaths $CompareRelativePath)
 }
 
 $result = [ordered]@{

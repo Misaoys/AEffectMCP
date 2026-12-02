@@ -175,6 +175,12 @@ try {
     $processBoundaryComparisons = @($processBoundaryResult.fileParity.comparisons)
     Assert-Condition -Condition ($processBoundaryComparisons.Count -eq 2 -and @($processBoundaryComparisons | Where-Object { $_.status -ne "match" }).Count -eq 0) -Message "Expected the PowerShell command boundary to preserve every comparison path."
 
+    $locked = [IO.File]::Open((Join-Path $targetRoot "host\bootstrap.jsx"), [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+    try {
+        $lockedResult = Invoke-Collector -SourceRoot $sourceRoot -TargetRoot $targetRoot -ExtensionId "com.example.collector.panel" -ComparePath @("host\bootstrap.jsx") -SkipLogDiscovery
+        Assert-Condition -Condition (@($lockedResult.fileParity.comparisons)[0].status -eq "unavailable") -Message "Expected an unreadable file to be unavailable rather than match."
+    } finally { $locked.Dispose() }
+
     Write-Utf8File -PathValue (Join-Path $targetRoot "host\bootstrap.jsx") -Content "var collectorFixture = false;"
     $mismatchResult = Invoke-Collector -SourceRoot $sourceRoot -TargetRoot $targetRoot -ExtensionId "com.example.collector.panel" -ComparePath @("host\bootstrap.jsx") -SkipLogDiscovery
     $mismatchComparison = @($mismatchResult.fileParity.comparisons)[0]

@@ -1,34 +1,40 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/banner-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="assets/banner-light.svg">
-  <img alt="AEffectMCP — MCP · JSX · CEP · aerender" src="assets/banner-light.svg" width="1200">
+  <img alt="适用于 Adobe After Effects 的 AEffectMCP" src="assets/banner-light.svg" width="1200">
 </picture>
 
 <p>
-  <a href="LICENSE"><img alt="MIT 许可证" src="assets/badge-license.svg"></a>
+  <img alt="版本 1.6" src="assets/badge-version.svg">
+  <img alt="41 个 MCP 工具" src="assets/badge-tools.svg">
   <img alt="Node.js 22+" src="assets/badge-node.svg">
-  <img alt="19 个 MCP 工具" src="assets/badge-tools.svg">
-  <img alt="版本 1.4" src="assets/badge-version.svg">
+  <a href="LICENSE"><img alt="MIT 许可证" src="assets/badge-license.svg"></a>
 </p>
 
-[English](README.md) · [中文说明](README.zh-CN.md)
+[English](README.md) · [简体中文](README.zh-CN.md)
 
-**AEffectMCP** 通过程序化接口连接真实 After Effects 宿主，返回结构化结果与渲染证据。
-
-通过 MCP、JSX、CEP 桥接和 aerender 调试、测试与控制 Adobe After Effects，无需 computer use。仓库包含本地 stdio MCP 服务，也可作为 Codex 技能使用。
+**AEffectMCP 是面向 Adobe After Effects 的本地 MCP 服务。** 它可以在真实 AE 里执行 JSX，通过 CEP 或自有 AEX 插件调用已经注册的方法，并返回宿主回执。可以用它检查工程、验证修改、诊断插件，或比较真正渲染出来的画面。
 
 ## 能做什么
 
-- 读取 AE 版本、工程、合成、图层、渲染队列和效果注册信息。
-- 执行 JSX，操作合成、关键帧、表达式、标记和原生效果。
-- 通过 CEP 调试端口访问真实面板的 DOM、运行时与脚本桥接。
-- 采集 Windows CEP 安装、清单和日志信息。
-- 启动独立 aerender 任务，读取状态、退出码及输出文件。
-- 为 JSX/AEX 测试创建临时会话，执行后检查宿主状态，并通过 PowerShell 清理托管测试文件。
+| 工作 | 工具入口 |
+| --- | --- |
+| 检查工程 | `ae_project_graph`、`ae_comp_details`、`ae_footage_audit`、`ae_render_queue_details`。查看工程依赖、合成和图层、缺失素材及渲染设置。 |
+| 调试动画和表达式 | `ae_property_tree`、`ae_keyframe_details`、`ae_sample_property`。查属性路径、关键帧、缓动，以及表达式生效前后的值。 |
+| 修改当前工程 | `ae_edit_properties`、`ae_apply_effect`、`ae_set_markers`。按工程路径和对象 ID 定位，写入后读取实际属性验证。 |
+| 联调 CEP、JSX 和 AEX | `ae_cep_bridge_status`、`ae_cep_call_host`、`ae_native_call`。自有插件可以扩展参考适配器，加入项目需要的原生方法。 |
+| 验证效果与渲染 | `ae_aex_inspect`、`ae_create_effect_fixture`、`ae_render_start`、`ae_compare_render_frames`。检查安装的二进制，渲染对照组和测试组，并比较解码后的像素。 |
+| 处理启动阻塞 | `ae_recover_startup` 可自动处理 Windows 上已显示的修复窗口，并检查上一条命令。 |
 
-## 安装
+完整说明见 [工具与传输](references/mcp-control.md)、[AE 结构化调用](references/deep-host.md)和 [CEP、JSX、AEX 联调](references/integration.md)。
 
-需要 Node.js 22+ 和已安装的 After Effects。MCP 服务没有 npm 运行依赖。
+## 已经弹出崩溃修复窗口
+
+Windows 上，`ae_recover_startup` 会确认 AE 进程和窗口，对「继续」点一次，再按原运行 ID 回查上一条命令。拿到成功或失败的回执后才放行下一条。状态仍未知时，命令锁会保留。排查时可用 `ae_host_lock_status` 查看被阻塞的运行。
+
+## 快速开始
+
+需要已安装的 After Effects 和 Node.js 22 或更新版本。MCP 服务没有 npm 运行依赖。
 
 ```sh
 git clone https://github.com/Misaoys/AEffectMCP.git
@@ -36,78 +42,27 @@ cd AEffectMCP
 node scripts/ae-mcp.mjs --call ae_discover
 ```
 
-### 接入 Trae（Windows）
+把 [Codex MCP 配置](README.md#connect-to-codex)中的脚本和 AE 路径换成实际路径，重新连接后确认客户端列出 41 个工具。支持本地 stdio 的其他 MCP 客户端也可使用 `node scripts/ae-mcp.mjs --stdio`。
 
-在 Trae 的「设置 → MCP → 添加 → 手动配置」中添加以下 JSON，或将 `mcpServers` 下的条目合并到 Trae 的全局 `mcp.json`。不要覆盖现有服务器。把路径改成自己的 Node、仓库和 AE 实际路径：
+如需 `$ae-mcp` 技能，将仓库克隆到 Codex skills 目录并命名为 `ae-mcp`。MCP 服务通过上面的配置连接。检查当前工程可从 `ae_inspect_host` 开始。Windows 上的临时测试可用 `ae_test_session_create` 建立测试会话，再选择隔离启动。
 
-```json
-{
-  "mcpServers": {
-    "ae-mcp": {
-      "command": "C:/Program Files/nodejs/node.exe",
-      "args": ["C:/tools/AEffectMCP/scripts/ae-mcp.mjs", "--stdio"],
-      "env": {
-        "AE_MCP_AFTERFX": "C:/Program Files/Adobe/Adobe After Effects 2025/Support Files/AfterFX.com",
-        "AE_MCP_AERENDER": "C:/Program Files/Adobe/Adobe After Effects 2025/Support Files/aerender.exe"
-      }
-    }
-  }
-}
-```
+## 真实 AE 验收
 
-重新加载 MCP 或重启 Trae，检查 `ae-mcp` 是否显示 19 个工具。以上配置依赖客户端继承 Windows 系统环境变量；如果出现 AE 无结果而直接命令可用，参见 [Windows 环境变量说明](references/mcp-control.md#installation-and-connection)。
+- 在 Windows AE 25.6.4 中验证了工程检查、时间轴读写和错误表达式回滚。
+- 从已安装的 CEP 面板调用了真实 JSX 和 Windows x64 AEGP 参考插件。
+- 在简体中文崩溃修复窗口里自动点了「继续」，取回了原命令的回执。并发命令被拦截，随后新命令通过回读验证。真实 CEP 的超时回调也按原运行取回。
+- 高斯模糊测试分别渲染了三帧 TIFF。效果与对照组有像素差异，同一测试工程中开启和关闭多帧渲染后的对应帧逐像素一致。
 
-### 接入 Codex
+CLI 启动和弹窗处理适用于 Windows。CEP 需要真实面板和已开放的本地调试端点。8 位 PNG、TIFF 像素比较需要 Python 和 Pillow。macOS 尚未做真实宿主验收。[验证证据说明](references/evidence-ladder.md)记录了各类检查能证明什么。
 
-参照 [Codex 配置示例](README.md#connect-to-codex)，将路径替换为实际值并重启或重新加载 MCP。Windows 配置中请保留示例的系统环境变量转发。
-
-### 更新已有安装
-
-在你克隆的仓库目录执行 `git status`，确认没有需要保留的本地改动后运行 `git pull --ff-only`。如果 MCP 配置指向单独复制的技能目录，更新仓库不会自动更新该副本；应同步 `SKILL.md`、`agents/`、`assets/`、`references/` 和 `scripts/`，或将配置指向克隆仓库，再重启 MCP。安装前后可运行 `node scripts/ae-mcp.mjs --call ae_discover` 检查启动。
-
-如需 Codex 技能，将仓库克隆到 skills 目录，文件夹命名为 `ae-mcp`，再使用 `$ae-mcp`。技能安装与 MCP 服务注册是两件事。
-
-项目名称为 AEffectMCP；保留 `ae-mcp` 技能/配置键、脚本文件名和原有 `ae_*` 工具，兼容已经安装的调用方式。
-
-## 多个 Agent 协作测试
-
-调用 `ae_collab_create` 创建共享临时 AEP；要测试已有工程时，在 `sourceProjectPath` 填入已保存的 AEP/AEPX 绝对路径，MCP 会校验并打开临时副本，返回合成 ID 与缺失素材信息。把返回的 `sessionId` 分配给各 agent。每个 agent 通过 `ae_collab_claim` 认领不同合成，使用 `ae_collab_run` 执行 JSX 和结果断言；通过 `ae_collab_note` / `ae_collab_status` 共享进度。需要移交时先释放认领，全部结束后释放所有认领并关闭会话，再清理临时目录。
-
-写入在不同 MCP 进程之间串行执行，不是多个 AE 进程同时编辑。认领是协作约定：直接运行 JSX、其他 AE 进程或旧版 MCP 都能绕过它，因此所有写入方必须使用协作接口。执行失败或超时后锁会保留；只有人工确认所有辅助进程已退出并检查已保存工程后，才能使用 `ae_collab_resolve`。不要自动重试状态不明的操作。副本只包含磁盘上已保存的工程，不包含 AE 中未保存的修改。同名合成需用 `compId` 区分。素材、字体和插件不会随工程复制，任意 JSX 也不受沙箱限制，仍可能写入原工程或外部文件。请检查缺失素材并自行保留需要的测试结果；不会自动写回原工程。[完整流程与限制](references/mcp-control.md#multiple-agents-sharing-a-test-aep)。
-
-## 真实宿主与隔离测试
-
-默认 `launchMode="existing"` 用于常规宿主。自动测试可选择 `launchMode="isolated"`，通过 `-m -noui -r` 启动独立空工程，执行后自行退出。隔离模式不读取用户当前工程，也不能验证可见面板表现。
-
-JSX 与面板表达式可以修改工程和文件。执行 JSX 时可提供 `verifyCode`，用独立的 ES3 函数体检查 AE 状态，并返回严格的 `true`；未提供时 `verificationStatus` 为 `not_requested`，不能仅凭执行成功宣称效果正确。效果渲染正确性仍需独立检查像素或画面。
-
-测试流程：先调用 `ae_test_session_create`，将新建测试工程保存在返回的 `projectPath`，并将 `sessionDir` 作为测试调用的 `workDir`。测试结束后调用 `ae_test_cleanup`：默认预览，传入 `{"delete": true}` 一键删除符合条件的托管会话，可增加 `sessionId` 限定单个会话。清理会跳过状态未知或未完成的任务以及含链接的目录；不会关闭工程，也不会清理旧的非托管目录。确认会话已停止使用，并先移出需要保留的文件。
-
-超时不会取消 AE 操作。CLI 超时返回的 `resultPath` 可交给 `ae_jsx_status` 查询；CDP 超时没有可供事后查询的结果文件。状态未知时不要自动重试修改。临时路径和断言由调用方选择，任意 JSX 仍可在其他位置创建文件。
-
-详细工具和传输说明见 [mcp-control.md](references/mcp-control.md)。
-
-## 验证
-
-- 22 项 Node 回归测试和 10 个 PowerShell 采集器场景。
-- AE 25.6.4 Windows 隔离实例通过临时工程保存和执行后断言；清理验证删除了该测试会话。
-- 官方 MCP SDK 在真实 AE 25.5x4 中完成合成、图层、关键帧、表达式、标记、工程重开及原生 Fill 效果测试。
-- aerender 输出 25 帧 64×64 TIFF，409,600 个 RGBA 样本全部符合预乘颜色、透明度变化和 8 位导出量化预期。
-
-CI 使用模拟宿主，不运行 Adobe。真实 CEP 面板、可见 ScriptUI、其他第三方 AEX、MFR、GPU 后端和其他版本/平台尚需独立实测。源码、安装、加载及渲染证据分层记录。
+## 开发
 
 ```sh
 npm test
 ```
 
-Windows 采集器测试：
-
-```powershell
-npm run test:collector
-```
-
-不要提交本机日志、测试工程、渲染文件或凭据。
+Windows 诊断采集器用 `npm run test:collector` 测试。CI 运行模拟用例。真实宿主和原生效果的验证应使用临时 AEP，并记录宿主版本、运行 ID 和断言或像素结果。[构建可选 AEGP 插件](references/integration.md#add-a-project-owned-native-operation)需要 Adobe SDK。
 
 ## 许可证
 
-[MIT](LICENSE)。不包含 Adobe 软件、SDK 或运行时，不属于 Adobe 官方项目。
+[MIT](LICENSE)。Adobe 软件和 SDK 另行分发。

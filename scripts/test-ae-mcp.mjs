@@ -8,7 +8,9 @@ import { createServer } from 'node:http';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { collabCreate, collabRun } from './ae-collab.mjs';
-import { TOOLS, hostWrapper, callTool, cdpEvaluate, macBundleAerenderCandidates } from './ae-mcp.mjs';
+import { TOOLS, hostWrapper, callTool, cdpEvaluate, macBundleAerenderCandidates, jsxLaunchArgs } from './ae-mcp.mjs';
+import { withHostLock } from './ae-host-lock.mjs';
+import { recoverStartup } from './ae-startup-recovery.mjs';
 
 const serverPath = fileURLToPath(new URL('./ae-mcp.mjs', import.meta.url));
 const work = path.resolve(process.env.AE_MCP_TEST_WORK || path.join(process.cwd(), 'work', 'ae-mcp', 'tests'));
@@ -16,6 +18,29 @@ await fs.mkdir(work, { recursive: true });
 function fakeHost(extra = {}) {
   return vm.createContext({ app: { version: '25.fixture', name: 'Adobe After Effects', project: {} }, CompItem: function CompItem() {}, JSON: undefined, ...extra });
 }
+test('default discovery includes only existing configured executables outside standard roots', async () => {
+  const dir = await fs.mkdtemp(path.join(work, 'discovery-'));
+  const afterfx = path.join(dir, 'AfterFX.com'), aerender = path.join(dir, 'aerender.exe');
+  await fs.writeFile(afterfx, 'fixture'); await fs.writeFile(aerender, 'fixture');
+  const previous = [process.env.AE_MCP_AFTERFX, process.env.AE_MCP_AERENDER];
+  try {
+    process.env.AE_MCP_AFTERFX = afterfx; process.env.AE_MCP_AERENDER = aerender;
+    const found = await callTool('ae_discover', {});
+    assert.ok(found.installations.includes(afterfx)); assert.ok(found.installations.includes(aerender));
+    const scoped = await callTool('ae_discover', { roots: [path.join(dir, 'elsewhere')] });
+    assert.ok(!scoped.installations.includes(afterfx));
+    process.env.AE_MCP_AFTERFX = path.join(dir, 'missing', 'AfterFX.com');
+    process.env.AE_MCP_AERENDER = path.join(dir, 'wrong-name.exe');
+    await fs.writeFile(process.env.AE_MCP_AERENDER, 'fixture');
+    const invalid = await callTool('ae_discover', {});
+    assert.ok(!invalid.installations.includes(process.env.AE_MCP_AFTERFX));
+    assert.ok(!invalid.installations.includes(process.env.AE_MCP_AERENDER));
+  } finally {
+    for (const [index, key] of ['AE_MCP_AFTERFX', 'AE_MCP_AERENDER'].entries()) {
+      if (previous[index] === undefined) delete process.env[key]; else process.env[key] = previous[index];
+    }
+  }
+});
 test('macOS discovery considers AE app bundle aerender paths', () => {
   const entries = [{ name: 'Adobe After Effects 2025.app', isDirectory: () => true }, { name: 'Other.app', isDirectory: () => true }];
   assert.deepEqual(macBundleAerenderCandidates('/Applications/Adobe After Effects 2025', entries), [path.join('/Applications/Adobe After Effects 2025', 'Adobe After Effects 2025.app', 'Contents/MacOS/aerender')]);
@@ -250,8 +275,132 @@ test('stdio negotiates protocol, lists tools and returns tool failures as isErro
   const messages = stdout.trim().split('\n').map(x => JSON.parse(x));
   const byId = new Map(messages.map(m => [m.id, m]));
   assert.equal(messages.length, 5); assert.equal(byId.get(0).error.code, -32002);
-  assert.equal(byId.get(1).result.protocolVersion, '2025-06-18'); assert.equal(byId.get(2).result.tools.length, 19);
+  assert.equal(byId.get(1).result.protocolVersion, '2025-06-18'); assert.equal(byId.get(2).result.tools.length, 41);
+  assert.ok(byId.get(2).result.tools.some(tool => tool.name === 'ae_edit_properties' && !tool.annotations.readOnlyHint));
   assert.equal(byId.get(3).result.isError, true); assert.deepEqual(byId.get(4).result, {});
+});
+
+test('deep tool inputs reject ambiguous edits, unguarded writes and invalid scope before host delivery', async () => {
+  const projectPath = path.join(work, 'test-project.aep');
+  const propertyPath = [{ matchName: 'ADBE Transform Group' }, { matchName: 'ADBE Opacity' }];
+  const target = { projectPath, compId: 1, layerId: 2 };
+  await assert.rejects(callTool('ae_edit_properties', {
+    ...target, edits: [{ propertyPath, value: 80, expression: 'value' }]
+  }), /Invalid argument: edits\[0\]/);
+  await assert.rejects(callTool('ae_edit_properties', {
+    ...target, edits: [{ propertyPath: [{ index: 1 }], value: 80 }]
+  }), /Missing argument: edits\[0\]\.propertyPath\[0\]\.matchName/);
+  await assert.rejects(callTool('ae_set_markers', {
+    compId: 1, markers: [{ time: 0, comment: 'marker' }]
+  }), /Missing argument: projectPath/);
+  await assert.rejects(callTool('ae_apply_effect', {
+    ...target, launchMode: 'isolated', effectMatchName: 'ADBE Gaussian Blur 2'
+  }), /Unknown argument: launchMode/);
+  await assert.rejects(callTool('ae_keyframe_details', {
+    ...target
+  }), /Supply both layerId and propertyPath/);
+  await assert.rejects(callTool('ae_project_graph', { launchMode: 'isolated' }), /requires projectPath/);
+  await assert.rejects(callTool('ae_sample_property', {
+    ...target, propertyPath, times: [Infinity]
+  }), /Invalid argument: times\[0\]/);
+});
+
+test('startup recovery flag is opt-in and remains a single Windows launcher argument', async () => {
+  const script = path.join(work, 'path with spaces.jsx');
+  assert.deepEqual(jsxLaunchArgs(script, false, false), ['-r', script]);
+  assert.deepEqual(jsxLaunchArgs(script, true, true), ['-m', '-noui', '-noerr', '-r', script]);
+  await assert.rejects(callTool('ae_execute_jsx', {
+    transport: 'cdp', continueAfterCrash: true, code: 'return true;'
+  }), /requires Windows CLI startup/);
+});
+
+test('host lock blocks independent clients and preserves unknown writes until exact recovery', async () => {
+  const runId = 'fixture-' + crypto.randomUUID();
+  const childSource = [
+    'import { withHostLock } from ' + JSON.stringify(new URL('./ae-host-lock.mjs', import.meta.url).href) + ';',
+    'try { await withHostLock({runId:"other-process"},()=>{throw new Error("must not dispatch");}); }',
+    'catch (error) { if (!error.message.includes("no command was dispatched")) throw error; console.log("blocked"); }'
+  ].join('\n');
+  await withHostLock({ runId }, async lock => {
+    lock.dispatched();
+    assert.equal((await callTool('ae_host_lock_status')).owner.runId, runId);
+    const child = spawn(process.execPath, ['--input-type=module', '-e', childSource], { windowsHide: true });
+    let stdout = '';
+    child.stdout.on('data', value => stdout += value);
+    const exit = await new Promise((resolve, reject) => { child.once('close', resolve); child.once('error', reject); });
+    assert.equal(exit, 0);
+    assert.equal(stdout.trim(), 'blocked');
+    await assert.rejects(callTool('ae_host_lock_resolve', { runId, confirmStopped: true }), /exact blocked run/);
+    lock.terminal();
+  });
+  await assert.rejects(withHostLock({ runId }, lock => {
+    lock.dispatched();
+    throw new Error('synthetic timeout');
+  }), /lock kept/);
+  try {
+    assert.equal((await callTool('ae_host_lock_status')).state, 'unknown');
+    await assert.rejects(callTool('ae_host_lock_resolve', { runId: 'another-owner', confirmStopped: true }), /exact blocked run/);
+    await assert.rejects(callTool('ae_host_lock_resolve', { runId }), /No terminal host result/);
+  } finally {
+    await callTool('ae_host_lock_resolve', { runId, confirmStopped: true });
+  }
+  assert.equal((await callTool('ae_host_lock_status')).state, 'idle');
+});
+
+test('native status accepts only the correlation of its request, run and method', async () => {
+  const dir = await fs.mkdtemp(path.join(work, 'native-'));
+  const nativeResultPath = path.join(dir, 'native-result.json');
+  const payload = { schemaVersion: 1, runId: 'fixture', method: 'fixture.ping' };
+  await fs.writeFile(path.join(dir, 'native-request.json'), JSON.stringify(payload));
+  assert.equal((await callTool('ae_native_status', { nativeResultPath })).state, 'unknown');
+  await fs.writeFile(nativeResultPath, JSON.stringify({ ...payload, method: 'fixture.other', success: true }));
+  await assert.rejects(callTool('ae_native_status', { nativeResultPath }), /Uncorrelated/);
+  await fs.writeFile(nativeResultPath, JSON.stringify({ ...payload, success: true, data: { native: true } }));
+  assert.equal((await callTool('ae_native_status', { nativeResultPath })).data.native, true);
+});
+
+test('startup reconciliation keeps a prior run locked until its own receipt, with no second click or dispatch', async () => {
+  const runId = 'recovery-' + crypto.randomUUID();
+  const resultPath = path.join(work, 'host-result.json');
+  await assert.rejects(withHostLock({ runId, transport: 'cli', resultPath }, lock => {
+    lock.dispatched();
+    throw new Error('fixture startup window');
+  }), /lock kept/);
+  let clicks = 0;
+  const dependencies = {
+    async inspectDialog({ attemptPath }) {
+      try {
+        await fs.writeFile(attemptPath, '{}', { flag: 'wx' });
+        clicks++;
+        return { state: 'continued', clickedThisCall: true };
+      } catch (e) {
+        if (e.code !== 'EEXIST') throw e;
+        return { state: 'continued', clickedThisCall: false };
+      }
+    },
+    async jsxStatus(args) {
+      assert.equal(args.resultPath, resultPath);
+      return { state: 'unknown' };
+    }
+  };
+  try {
+    const uncertain = await recoverStartup({ runId, timeoutMs: 200 }, dependencies);
+    assert.equal(uncertain.dialog.clickedThisCall, true);
+    assert.equal(uncertain.previous.state, 'unknown');
+    assert.equal(uncertain.lockReleased, false);
+    assert.equal((await callTool('ae_host_lock_status')).owner.runId, runId);
+    await assert.rejects(withHostLock({ runId: 'next' }, () => assert.fail('next call ran')), /no command was dispatched/);
+    const recovered = await recoverStartup({ runId, timeoutMs: 1000 }, {
+      ...dependencies, jsxStatus: async () => ({ runId, state: 'failed', success: false })
+    });
+    assert.equal(recovered.previous.state, 'failed');
+    assert.equal(recovered.dialog.clickedThisCall, false);
+    assert.equal(recovered.lockReleased, true);
+    assert.equal(clicks, 1);
+  } finally {
+    const lock = await callTool('ae_host_lock_status');
+    if (lock.owner?.runId === runId) await callTool('ae_host_lock_resolve', { runId, confirmStopped: true });
+  }
 });
 
 // Minimal local CDP fixture; it cannot prove Adobe execution.
@@ -326,6 +475,10 @@ test('stdio responds to ping while a panel call is waiting', async () => {
     child.stdin.end();
     await new Promise(resolve => child.on('close', resolve));
     await f.close();
+    const lock = await callTool('ae_host_lock_status');
+    if (lock.state === 'unknown' && lock.owner.port === f.port && lock.owner.targetId === 'cep-fixture') {
+      await callTool('ae_host_lock_resolve', { runId: lock.owner.runId, confirmStopped: true });
+    }
   }
 });
 test('bundled transport adapter verifies CEP callback and run identity with a fake host', async () => {
@@ -342,6 +495,37 @@ test('bundled transport adapter verifies CEP callback and run identity with a fa
     assert.equal(JSON.parse(await fs.readFile(r.resultPath, 'utf8')).runId, r.runId);
     assert.equal(r.aeVersion, '25.fixture'); // fixture result is harness evidence only.
   } finally { await f.close(); }
+});
+test('CDP status recovers the original callback through the same target without evalScript replay', async () => {
+  let jsxCalls = 0;
+  let receipt;
+  const f = await fixture(req => {
+    if (req.params.expression.includes('.evalScript(')) {
+      jsxCalls++;
+      const literal = req.params.expression.match(/evalScript\(("(?:\\.|[^"\\])*"),function/)[1];
+      receipt = vm.runInContext(JSON.parse(literal), fakeHost());
+      return null;
+    }
+    assert.match(req.params.expression, /__aEffectMcpReceiptV1/);
+    assert.ok(req.params.expression.includes(JSON.parse(receipt).runId));
+    return { id: req.id, result: { result: { type: 'string', value: receipt } } };
+  });
+  const args = { transport: 'cdp', port: f.port, targetId: 'cep-fixture', code: 'return {marker:true};', workDir: work, timeoutMs: 100 };
+  let owner;
+  try {
+    await assert.rejects(callTool('ae_execute_jsx', args), /lock kept/);
+    owner = (await callTool('ae_host_lock_status')).owner;
+    const recovered = await callTool('ae_jsx_status', { resultPath: owner.resultPath });
+    assert.equal(recovered.runId, owner.runId);
+    assert.equal(recovered.state, 'complete');
+    assert.equal(recovered.data.marker, true);
+    assert.equal(jsxCalls, 1);
+    await callTool('ae_host_lock_resolve', { runId: owner.runId });
+  } finally {
+    const lock = await callTool('ae_host_lock_status');
+    if (owner && lock.owner?.runId === owner.runId) await callTool('ae_host_lock_resolve', { runId: owner.runId, confirmStopped: true });
+    await f.close();
+  }
 });
 test('render rejects traversal and invalid range before launching a worker', async () => {
   const fake = path.join(work, 'aerender.exe'), project = path.join(work, 'fixture.aep');

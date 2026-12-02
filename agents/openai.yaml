@@ -1,6 +1,6 @@
 interface:
   display_name: "AEffectMCP"
-  short_description: "Control, debug and test AE without computer use"
-  default_prompt: "Use $ae-mcp to control, debug and test Adobe After Effects through MCP, JSX, CEP bridges and aerender, with fresh host evidence."
+  short_description: "Run and verify real After Effects workflows"
+  default_prompt: "Use $ae-mcp to inspect and edit an After Effects project, recover blocked commands, or verify CEP, AEX and aerender results in the real host."
 policy:
   allow_implicit_invocation: true
