@@ -1,6 +1,6 @@
 ---
 name: ae-mcp
-description: "Control, debug and test Adobe After Effects through MCP, ExtendScript/JSX, CEP script bridges and aerender without computer use. Covers projects, compositions, layers, keyframes, expressions, CEP/ScriptUI and AEX/PiPL plugins with separate source, installed, loader and live-host evidence."
+description: "Control and verify Adobe After Effects through MCP, JSX, CEP, AEX and aerender. Inspect and edit real projects, diagnose native effects, compare rendered frames and resume commands blocked by Windows startup repair."
 ---
 
 # AEffectMCP
@@ -22,11 +22,14 @@ Use programmatic AE interfaces for the requested work. This skill includes an ac
 
 Read [references/mcp-control.md](references/mcp-control.md) for setup, schemas, transport requirements and examples. Do not invoke or load computer-use workflows for AE control. If a capability is inaccessible through scripting, CDP, rendering or a project-specific native bridge, report that exact boundary and continue the remaining programmatic work.
 
+If a Windows AE repair dialog is already visible, use `ae_recover_startup` to click Continue and check the previous command. Wait for `lockReleased: true` and use the returned previous result before issuing another AE command. See [references/integration.md](references/integration.md) for startup recovery, command locking, CEP entry points, the AEGP bridge and render comparisons.
+
 When a direct CLI probe works but the MCP-launched equivalent exits without a result, inspect the client's inherited system environment. The bundled configuration forwards a tested set of standard Windows variables; avoid forwarding unrelated tokens or treating protocol connection success as host delivery proof.
 
 ## Control and inspect AE
 
 - Start with `ae_inspect_host` to establish real host version, project, active comp, stable item/layer identifiers, render queue and optional effect registry. Read-only inspection writes task evidence without modifying the project.
+- Use the structured tools for project dependencies, composition and layer details, property paths, keyframes, expression sampling, missing footage and queue settings. Use the structured write tools for numeric properties, expressions, effects and markers. Read [references/deep-host.md](references/deep-host.md) for selectors, edit contracts and examples.
 - `ae_execute_jsx` accepts a function body returning JSON-compatible data, or an absolute `.jsx`/`.jsxbin` file through `$.evalFile`. Arbitrary scripts can mutate project/files; match their effects to the user's requested action. The tool is not a sandbox or an approval bypass.
 - Use host APIs for comp/layer creation, selected items, transforms, effects, keyframes, expressions, markers, imports and render queue setup. Match names and item/layer ids take priority over localized labels and positional guesses. Inspect the target property tree when its contract is uncertain.
 - Supply `verifyCode` to `ae_execute_jsx` for effectful scripts: it is a separate ES3 function body executed after the script and must return exactly `true` from actual AE state. A false value or exception fails the invocation. `verificationStatus: not_requested` means execution only, not correctness; assertions must test the requested behavior and rendered effects additionally require render/pixel checks. Use `ae_jsx_status` with the returned result path after a timeout; unknown means do not retry.

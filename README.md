@@ -1,45 +1,40 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/banner-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="assets/banner-light.svg">
-  <img alt="AEffectMCP — Connect your agent to your craft. MCP · JSX · CEP · aerender." src="assets/banner-light.svg" width="1200">
+  <img alt="AEffectMCP for Adobe After Effects" src="assets/banner-light.svg" width="1200">
 </picture>
 
 <p>
-  <a href="LICENSE"><img alt="MIT license" src="assets/badge-license.svg"></a>
+  <img alt="Version 1.6" src="assets/badge-version.svg">
+  <img alt="41 MCP tools" src="assets/badge-tools.svg">
   <img alt="Node.js 22+" src="assets/badge-node.svg">
-  <img alt="19 MCP tools" src="assets/badge-tools.svg">
-  <img alt="Version 1.4" src="assets/badge-version.svg">
+  <a href="LICENSE"><img alt="MIT license" src="assets/badge-license.svg"></a>
 </p>
 
-[English](README.md) · [中文说明](README.zh-CN.md)
+[English](README.md) · [简体中文](README.zh-CN.md)
 
-**AEffectMCP** connects programmatic tools to the real After Effects host, with structured results and render evidence.
+**AEffectMCP is a local MCP server for Adobe After Effects.** It runs JSX in the real host, calls registered methods through CEP or a project-owned AEX bridge, and records what AE actually did. Use it to inspect a project, make a verified edit, diagnose a plug-in, or compare rendered frames.
 
-Control, debug and test Adobe After Effects through MCP, JSX, CEP bridges and aerender, without computer use. Includes a local stdio MCP server and an optional Codex skill.
+## What you can do
 
-The server has **zero npm dependencies**. Node.js 22 or newer is required. After Effects must already be installed.
-
-**Real host access** — JSX execution and CEP scripting bridges.<br>
-**Clear evidence** — Diagnostics, assertions and independent render jobs.
-
-## Tools
-
-| Tool | Purpose |
+| Task | Entry points |
 | --- | --- |
-| `ae_discover` | Find AE executables, running Windows hosts and installed CEP roots |
-| `ae_cep_targets` | List targets on an explicit local CEP debug port |
-| `ae_inspect_host` | Read AE version, project, comp/layers, render queue and optional effect registry |
-| `ae_execute_jsx` | Run a JSX function body or script file through AfterFX or a real CEP bridge |
-| `ae_evaluate_panel` | Inspect or operate a CEP panel's DOM/runtime through CDP |
-| `ae_collect_diagnostics` | Collect Windows manifest, installation and log evidence |
-| `ae_render_start` | Start a separate aerender job with a unique output directory |
-| `ae_render_status` | Read job status, exit code, logs and output inventory |
-| `ae_test_session_create` | Create a managed temporary session for disposable test projects |
-| `ae_test_cleanup` | Preview or delete eligible managed test sessions on Windows |
-| `ae_jsx_status` | Inspect a previous CLI JSX result after a timeout |
-| `ae_collab_*` | Share a disposable AEP across agents with comp claims, notes, serialized writes, and manual recovery |
+| Inspect a project | `ae_project_graph`, `ae_comp_details`, `ae_footage_audit`, `ae_render_queue_details` |
+| Debug animation and expressions | `ae_property_tree`, `ae_keyframe_details`, `ae_sample_property`. Compare values before and after expression evaluation. |
+| Edit the open project | `ae_edit_properties`, `ae_apply_effect`, `ae_set_markers`. Target the saved project and elements by path and ID, then read back the changes. |
+| Connect CEP, JSX and AEX | `ae_cep_bridge_status`, `ae_cep_call_host`, `ae_native_call`. The reference AEGP adapter can be extended with project-specific native methods. |
+| Validate an effect | `ae_aex_inspect`, `ae_create_effect_fixture`, `ae_render_start`, `ae_compare_render_frames`. Check installed binaries, render control and candidate comps, and compare decoded pixels. |
+| Recover a blocked startup | `ae_recover_startup` handles an already-open Windows repair dialog and reconciles the preceding command. |
+
+See the [tool reference](references/mcp-control.md), [structured host calls](references/deep-host.md), and [CEP and AEX integration guide](references/integration.md).
+
+## Recover from an open repair dialog
+
+On Windows, `ae_recover_startup` verifies the AE process and the repair dialog, then clicks **Continue** once. It checks the previous command using its original run ID. A terminal result allows the lock to release. An unknown result keeps subsequent commands blocked. Use `ae_host_lock_status` to see the blocked run when troubleshooting.
 
 ## Quick start
+
+Install After Effects and use Node.js 22 or newer. The MCP server has no npm dependencies.
 
 ```sh
 git clone https://github.com/Misaoys/AEffectMCP.git
@@ -47,17 +42,9 @@ cd AEffectMCP
 node scripts/ae-mcp.mjs --call ae_discover
 ```
 
-To run the MCP server:
-
-```sh
-node scripts/ae-mcp.mjs --stdio
-```
-
-Stdout is reserved for MCP JSON-RPC. Do not paste interactive commands into the server's stdin.
-
 ### Connect to Codex
 
-Add the following to your MCP configuration. Replace the repository and executable paths with paths verified on your machine. Windows paths can use forward slashes in TOML.
+Add the following to your Codex MCP configuration. Replace the example paths with the paths reported by discovery or verified on your machine.
 
 ```toml
 [mcp_servers.ae-mcp]
@@ -65,95 +52,25 @@ command = 'node'
 args = ['C:/tools/AEffectMCP/scripts/ae-mcp.mjs', '--stdio']
 startup_timeout_sec = 10
 tool_timeout_sec = 60
-enabled = true
 env_vars = ['ALLUSERSPROFILE', 'CommonProgramFiles', 'CommonProgramFiles(x86)', 'CommonProgramW6432', 'COMPUTERNAME', 'OS', 'ProgramData', 'ProgramFiles(x86)', 'ProgramW6432', 'PUBLIC', 'TMP', 'USERDOMAIN', 'USERDOMAIN_ROAMINGPROFILE', 'windir']
 
 [mcp_servers.ae-mcp.env]
-AE_MCP_AFTERFX = 'C:/Program Files/Adobe/Adobe After Effects 2025/Support Files/AfterFX.com'
+AE_MCP_AFTERFX = 'C:/Program Files/Adobe/Adobe After Effects 2025/Support Files/AfterFX.exe'
 AE_MCP_AERENDER = 'C:/Program Files/Adobe/Adobe After Effects 2025/Support Files/aerender.exe'
 ```
 
-Reconnect your MCP client and confirm that it lists the 19 tools. Installing the skill alone does not register the server.
+Reconnect the client and check that it lists 41 tools. For the optional `$ae-mcp` skill, clone the repository into the Codex skills directory as `ae-mcp`. The MCP registration above connects the server. Any MCP client that supports local stdio can start it with `node scripts/ae-mcp.mjs --stdio`.
 
-The Windows environment forwarding above was verified with the official MCP SDK. Its default reduced environment did not deliver an AE result on the tested machine; the supplied system-only set restored the full host/render flow. Other clients should preserve the corresponding system variables without forwarding unrelated credentials.
+Start with `ae_inspect_host` for the current project. For a disposable Windows test, create a managed session with `ae_test_session_create` and use the isolated launcher. See [transport and operations](references/mcp-control.md) for example arguments.
 
-### Optional Codex skill
+## Verified on real After Effects
 
-Clone this repository into your Codex skills directory under the name `ae-mcp`, or copy the repository's `SKILL.md`, `agents/`, `assets/`, `references/` and `scripts/` into that directory. Then use `$ae-mcp`. Keep the MCP command pointed at the actual installed script location.
+- Windows AE 25.6.4 completed the structured project and timeline operations, including rollback after an invalid expression.
+- An installed CEP panel called JSX and the Windows x64 AEGP reference plug-in.
+- AE displayed the Simplified Chinese crash-repair dialog. The tool clicked Continue, recovered the original receipt, blocked concurrent commands, and verified a subsequent edit. A late CEP result was recovered from the original callback.
+- aerender produced three TIFF frames per run for a Gaussian Blur fixture. The effect differed from the control, and corresponding frames matched with Multi-Frame Rendering enabled and disabled in that fixture.
 
-The project is named AEffectMCP. The `ae-mcp` skill/config key, script filename and existing `ae_*` tools remain compatible with previous installations.
-
-### Connect to Trae on Windows
-
-Open Settings → MCP → Add → manual configuration and merge the following entry into your existing configuration. Replace all paths with the actual Node, repository and AE paths on your machine:
-
-```json
-{
-  "mcpServers": {
-    "ae-mcp": {
-      "command": "C:/Program Files/nodejs/node.exe",
-      "args": ["C:/tools/AEffectMCP/scripts/ae-mcp.mjs", "--stdio"],
-      "env": {
-        "AE_MCP_AFTERFX": "C:/Program Files/Adobe/Adobe After Effects 2025/Support Files/AfterFX.com",
-        "AE_MCP_AERENDER": "C:/Program Files/Adobe/Adobe After Effects 2025/Support Files/aerender.exe"
-      }
-    }
-  }
-}
-```
-
-Reload the server or restart Trae and check for 19 tools. The client must inherit the necessary Windows system environment; see the [transport reference](references/mcp-control.md#installation-and-connection) if AE delivery fails.
-
-### Updating
-
-Check `git status` in the clone and preserve any local changes, then run `git pull --ff-only`. If the MCP configuration points at a separately copied installation, update that copy including `assets/` and `scripts/`, or point the client to the clone. Reload the MCP client.
-
-## Multi-agent testing
-
-Create a disposable shared AEP with `ae_collab_create`. To test an existing saved AEP/AEPX, provide its absolute `sourceProjectPath`; the server verifies and opens a temporary copy, then returns composition IDs and missing-footage information. Share its `sessionId`, have each agent claim a distinct comp with `ae_collab_claim`, and perform verified writes via `ae_collab_run`. Agents can exchange notes through `ae_collab_note` and inspect claims and lock status with `ae_collab_status`. Release claims and close the session before managed cleanup.
-
-Writes are serialized across MCP processes, not simultaneous editing. Claims are cooperative: arbitrary JSX, other AE processes and older MCP servers can bypass them. All writers must use the collaboration API. Failure or timeout leaves the lock in place; `ae_collab_resolve` requires manual confirmation that every helper has stopped and the saved project has been inspected. Never retry an unknown mutation automatically. Only the saved on-disk project is copied; unsaved changes are excluded. Duplicate composition names can be selected by `compId`. Linked media, fonts and plugins are not copied or sandboxed, and arbitrary JSX can still write outside the copy. Review missing footage and preserve desired results explicitly; no automatic write-back is performed. [Full workflow and limitations](references/mcp-control.md#multiple-agents-sharing-a-test-aep).
-
-## Run an isolated AE probe
-
-Create an arguments file outside the source tree's tracked files:
-
-```json
-{
-  "launchMode": "isolated",
-  "afterfxPath": "C:/Program Files/Adobe/Adobe After Effects 2025/Support Files/AfterFX.com",
-  "workDir": "C:/projects/my-project/work/ae-mcp",
-  "timeoutMs": 55000
-}
-```
-
-```sh
-node scripts/ae-mcp.mjs --call ae_inspect_host --args-file C:/projects/my-project/work/inspect-args.json
-```
-
-`isolated` uses `-m -noui -r`, checks for an empty initial project and asks the owned helper to exit after evaluation. It does not read the user's current project or prove visible panel behavior. The default `existing` mode uses the regular host. CDP attaches to a selected real CEP target and calls the Adobe `evalScript` bridge.
-
-For an edit, use `ae_execute_jsx` with exactly one of `code` or an absolute `scriptPath`. `code` is a function body returning JSON-compatible data; `undoGroup` optionally groups reversible edits. Always assert the actual postconditions. Arbitrary JSX and panel expressions can modify projects/files: they are not sandboxed.
-
-For disposable JSX/AEX tests, call `ae_test_session_create`, save the new test project at its returned `projectPath`, and use `sessionDir` as `workDir`. `ae_test_cleanup` previews by default; `{ "delete": true }` deletes eligible managed sessions, optionally scoped with `sessionId`. Windows cleanup skips incomplete/unknown runs and reparse points; it does not close projects or clean older unmanaged paths. Stop using the session and preserve wanted files elsewhere first. Paths are a convention, not a sandbox.
-
-For scripts that change state, supply `verifyCode`, an independent ES3 function body that checks the actual postcondition and returns exactly `true`. Without it, `verificationStatus` is `not_requested`; script delivery alone does not establish feature behavior. Effects require their own render/pixel checks. For a CLI timeout, `ae_jsx_status` can inspect the reported `resultPath`; CDP timeouts do not have a late result file.
-
-Supply an absolute task-owned `workDir` for file-producing calls. An execution timeout stops waiting; it does **not** cancel an AE operation. Inspect the result and project state before retrying a mutation.
-
-Read [the transport and tool reference](references/mcp-control.md) for schemas, render jobs, diagnostics and more examples.
-
-## Verification and limits
-
-- Windows AE 25.6.4 also passed a managed temporary-project save and host postcondition check; the test session was deleted.
-- 22 Node regression tests cover JSON serialization, host checks, isolated helper ownership, MCP protocol, CDP callbacks/errors/timeouts and asynchronous render failure reporting.
-- The PowerShell collector has 10 regression scenarios for manifest/resources, path containment, debug ports and installed-file parity.
-- A Windows AE 25.5x4 test through the official MCP SDK verified compositions, layers, keyframes, expressions, markers, reopening a saved test project and the native `ADBE Fill` effect.
-- An actual aerender job produced 25 frames of 64×64 RGBA TIFF. All 409,600 decoded samples matched the analytical premultiplied color/opacity expectation at the adjacent 8-bit quantization levels.
-
-CI tests use fixtures and do not install or run Adobe software. Real CEP panel/CDP behavior, visible ScriptUI, third-party AEX effects, MFR, GPU backends and other host/version combinations require their own live tests. The bundled AfterFX CLI and PowerShell diagnostics support Windows; other platforms may use a compatible exposed CEP endpoint. macOS has not been validated.
-
-Source, build, package, installed-file parity, loader recognition and actual host/render evidence are distinct. See [the evidence ladder](references/evidence-ladder.md).
+The bundled Windows launcher and dialog recovery are Windows-specific. CEP requires an installed panel and an exposed local debug target. Frame comparison uses Python with Pillow for 8-bit PNG or TIFF. macOS has yet to be verified on a real host. The [evidence guide](references/evidence-ladder.md) explains what each check establishes.
 
 ## Development
 
@@ -161,14 +78,8 @@ Source, build, package, installed-file parity, loader recognition and actual hos
 npm test
 ```
 
-On Windows:
-
-```powershell
-npm run test:collector
-```
-
-No `npm install` is required. Test artifacts belong under `work/` and are ignored by Git. Never submit host logs, saved projects, rendered frames or credentials with an issue; provide a redacted scenario and relevant error details.
+On Windows, run `npm run test:collector` for the diagnostics collector. CI exercises fixtures. For live host or effects work, use a disposable AEP and record the host version, run ID, and the postcondition or pixel comparison. The Adobe SDK is required to [build the optional AEGP adapter](references/integration.md#add-a-project-owned-native-operation).
 
 ## License
 
-[MIT](LICENSE). Adobe After Effects and Adobe SDK/runtime components are not included. This project is not affiliated with Adobe.
+[MIT](LICENSE). Adobe software and SDKs are distributed separately.

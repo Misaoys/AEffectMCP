@@ -26,6 +26,9 @@ An existing server with a different API should be used according to its own sche
 
 ## Tools
 
+See [Structured After Effects calls](deep-host.md) for the ten project, timeline, property, footage, effect, marker and queue tools.
+See [JSX, CEP and AEX integration](integration.md) for startup, command ownership, the native bridge and render verification.
+
 | Tool | Inputs and behavior |
 | --- | --- |
 | `ae_discover` | Optional absolute `roots` array. Searches root/direct AE install children and macOS AE application bundles for aerender; inventories running Windows hosts and common CEP roots, including installed `.debug` text. Does not recursively search the whole disk or scan ports. macOS bundle discovery still needs verification on a real Mac. |
@@ -40,7 +43,7 @@ An existing server with a different API should be used according to its own sche
 | `ae_collab_resolve` | Manual recovery only: after independently confirming **all** helpers stopped and inspecting the saved AEP, supply `agentId`, `reason`, `confirmHelperStopped: true` and `acceptSavedProject: true`. Never auto-resolve or break an active lock. Initialization failures resolve to a closed session. |
 | `ae_test_session_create` | Creates a marked disposable session in the OS temp directory; returns `sessionDir` and `projectPath`. Create new test projects at `projectPath`, pass `sessionDir` as `workDir`, and preserve wanted deliverables elsewhere. |
 | `ae_test_cleanup` | Windows PowerShell previews managed sessions by default; set `delete: true` for one-click cleanup, or additionally specify `sessionId`. Skips reparse points and pending/unknown runs. It does not close projects, clean legacy paths, or protect a session concurrently used by another client; only clean after use has stopped. |
-| `ae_jsx_status` | Inspect a prior CLI `host-result.json` after a timeout; CDP timeouts have no late result file. Missing, partial, or nonterminal results are unknown, not cancelled; do not automatically retry. |
+| `ae_jsx_status` | Inspect the prior run using its `host-result.json` path. For a timed-out CDP call it can recover the original callback from the same live panel. A missing or nonterminal receipt leaves the result unknown. |
 | `ae_evaluate_panel` | `port`, exact `targetId`, `expression`, optional `timeoutMs`. `Runtime.evaluate` with return-by-value and awaitPromise. Arbitrary expressions can mutate the panel/host: inspect first and stay within the user's requested action. |
 | `ae_collect_diagnostics` | Optional `repoPath`, `extensionRoot`, `extensionId`, ISO `since`, and `workDir`. Runs the bundled Windows PowerShell collector and retains output/process evidence. |
 | `ae_render_start` | Absolute saved `projectPath`, explicit `comp`, `outputName` filename/sequence pattern, absolute `aerenderPath` or env, `workDir`. Internal job and log filenames are reserved and excluded from output inventory. Optional `outputModule`, `renderSettings`, paired `startFrame`/`endFrame`, `mfr` ON/OFF, `maxCpuPercent`. Returns `jobPath` immediately. Uses no `-reuse`, writes a unique output directory and closes its task project without saving. |
@@ -56,7 +59,7 @@ Default AfterFX CLI delivery uses the Adobe `-r` command with a generated absolu
 
 The wrapper writes starting/executing/final progress; a fresh final payload with current run id and AE version is required. File-write preferences may block result output; do not silently change preferences or interpret absent output as a feature failure. Never add automatic fallback from an unknown timed-out mutation to a new isolated execution.
 
-CDP attaches only to the supplied loopback CEP target, evaluates a Promise around `window.__adobe_cep__.evalScript`, validates host identity/version/run id and writes the callback result using Node. That transport avoids the host file-write requirement for inline-code results; code/file operations that themselves write still need applicable permissions. Old CEP protocol engines may not support `awaitPromise`; report that incompatibility and use the CLI or a repository-proven bridge.
+CDP attaches to the specified loopback CEP target, calls `window.__adobe_cep__.evalScript`, and writes the correlated host receipt using Node. The same live panel retains the latest callback until a later JSX callback or a page reload. Inline script results require no host file-write permission. Scripts that write files still need it. Older CEP protocol engines may require CLI delivery or a compatible bridge if `awaitPromise` is unavailable.
 
 Both transports check for an AE project API and `CompItem` before user code. CEP title/URL alone is insufficient host proof. No code is evaluated in a remote endpoint. Windows paths, JSX strings and CDP expressions cross boundaries through argument arrays/JSON string serialization, never shell-built strings.
 

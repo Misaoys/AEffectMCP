@@ -1,13 +1,20 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import { promisify } from 'node:util';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { collabCreate, collabStatus, collabClaim, collabRelease, collabNote, collabRun, collabClose, collabResolve } from './ae-collab.mjs';
+import { deepTools, callDeepTool, effectParameters, effectFixture } from './ae-deep.mjs';
+import { hostLockStatus, hostLockResolve, withHostLock } from './ae-host-lock.mjs';
+import { recoverStartup } from './ae-startup-recovery.mjs';
+import { cepBridgeStatus, cepCallHost, callNative, nativeStatus } from './ae-bridge.mjs';
+import { inspectAex } from './ae-aex.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SELF = fileURLToPath(import.meta.url);
+const executeFile = promisify(execFile);
 const ICONS = [{
   src: 'data:image/png;base64,' + (await fs.readFile(new URL('../assets/icon.png', import.meta.url))).toString('base64'),
   mimeType: 'image/png', sizes: ['256x256']
@@ -18,10 +25,12 @@ const integer = { type: 'integer' };
 const transport = {
   transport: { type: 'string', enum: ['cli', 'cdp'] },
   launchMode: { type: 'string', enum: ['existing', 'isolated'] },
+  continueAfterCrash: { type: 'boolean' },
   afterfxPath: str, port: { type: 'integer', minimum: 1024, maximum: 65534 },
   targetId: str, workDir: str,
   timeoutMs: { type: 'integer', minimum: 100, maximum: 55000 }
 };
+const cepBridge = { port: transport.port, targetId: str, expectedExtensionId: str, workDir: str, timeoutMs: transport.timeoutMs };
 function tool(name, description, properties, required = [], readOnly = false) {
   return { name, description, inputSchema: { type: 'object', properties, required, additionalProperties: false },
     annotations: { readOnlyHint: readOnly, destructiveHint: !readOnly, idempotentHint: readOnly, openWorldHint: false } };
@@ -48,21 +57,83 @@ export const TOOLS = [
   tool('ae_collab_resolve', 'Operator recovery for a blocked AE operation only after independently confirming ALL helpers stopped and inspecting the saved project. Never use automatically or to break an active lock.', { sessionId: str, agentId: str, reason: str, confirmHelperStopped: { type: 'boolean' }, acceptSavedProject: { type: 'boolean' } }, ['sessionId', 'agentId', 'reason', 'confirmHelperStopped', 'acceptSavedProject']),
   tool('ae_collab_close', 'Close an idle shared session after all claims are released; then it becomes eligible for managed cleanup.', { sessionId: str }, ['sessionId']),
   tool('ae_jsx_status', 'Inspect a previous JSX result after timeout; timeout never means the operation was cancelled. Supply resultPath from the timeout. This does not execute or retry JSX.', { resultPath: str }, ['resultPath'], true),
-  tool('ae_render_status', 'Read a render job result and output inventory. Exit zero and nonempty outputs prove delivery only; compare pixels/frames for behavior assertions.', { jobPath: str }, ['jobPath'], true)
+  tool('ae_render_status', 'Read a render job result and output inventory. Exit zero and nonempty outputs prove delivery only; compare pixels/frames for behavior assertions.', { jobPath: str }, ['jobPath'], true),
+  tool('ae_host_lock_status', 'Inspect the cross-process AE command lock and its owning run.', {}, [], true),
+  tool('ae_host_lock_resolve', 'Resolve the exact blocked AE run after terminal evidence or confirmed stop. Does not replay any command.', { runId: str, confirmStopped: { type: 'boolean' } }, ['runId']),
+  tool('ae_recover_startup', 'On Windows click Continue once on the verified existing AE repair dialog and reconcile the previous command. Never replays it and keeps an unknown run locked.', {
+    afterfxPid: { type: 'integer', minimum: 1, maximum: 2147483647 }, afterfxPath: str, runId: str, timeoutMs: transport.timeoutMs
+  }),
+  tool('ae_start_host', 'Start or verify an AE CLI host and return a fresh AE readiness result. Opt in to the Windows -noerr startup switch with continueAfterCrash.', {
+    afterfxPath: str, launchMode: transport.launchMode, continueAfterCrash: transport.continueAfterCrash, workDir: str, timeoutMs: transport.timeoutMs
+  }, []),
+  tool('ae_cep_bridge_status', 'Verify the selected real CEP extension and check its registered ExtendScript methods in the AE host.', {
+    ...cepBridge, entryPoints: { type: 'array', items: str, maxItems: 100 }
+  }, ['port', 'targetId', 'expectedExtensionId'], true),
+  tool('ae_cep_call_host', 'Invoke one registered ExtendScript method through an exact CEP extension and verify the host result. argsJson encodes positional arguments.', {
+    ...cepBridge, entryPoint: str, argsJson: { type: 'string' }, undoGroup: str, verifyCode: str
+  }, ['port', 'targetId', 'expectedExtensionId', 'entryPoint']),
+  tool('ae_native_call', 'Dispatch a project-owned native bridge command through JSX and read its correlated result.', {
+    ...transport, expectedExtensionId: str, projectPath: str, commandName: str, method: str, argsJson: { type: 'string' }
+  }, ['commandName', 'method']),
+  tool('ae_native_status', 'Read the correlated result of a native bridge request without replaying it.', {
+    nativeResultPath: str
+  }, ['nativeResultPath'], true),
+  tool('ae_effect_registry', 'Read exact effect match names, versions and categories reported by the live AE plug-in registry.', {
+    ...transport, matchNames: { type: 'array', items: str, minItems: 1, maxItems: 100 }
+  }, ['matchNames'], true),
+  tool('ae_aex_inspect', 'Read a Windows AEX PE architecture, PiPL resource presence, exports and SHA-256; optionally compare installed bytes.', {
+    binaryPath: str, installedPath: str
+  }, ['binaryPath'], true),
+  tool('ae_create_effect_fixture', 'Build a disposable AEP with control and effect candidate comps from the same animated input. Verify the effect in an isolated Windows AE host.', {
+    afterfxPath: str, continueAfterCrash: transport.continueAfterCrash, timeoutMs: transport.timeoutMs,
+    effectMatchName: str, parameters: effectParameters, outputModule: str,
+    bitsPerChannel: { type: 'integer', enum: [8, 16, 32] },
+    width: { type: 'integer', minimum: 16, maximum: 4096 }, height: { type: 'integer', minimum: 16, maximum: 4096 },
+    frameRate: { type: 'number', minimum: 1, maximum: 99 }, duration: { type: 'number', minimum: 1, maximum: 600 }
+  }, ['effectMatchName']),
+  tool('ae_compare_render_frames', 'Compare decoded 8-bit PNG or TIFF RGBA frames using Python with Pillow. Report per-channel maxima and the count of pixels beyond tolerance.', {
+    referencePath: str, candidatePath: str, pythonPath: str, tolerance: { type: 'integer', minimum: 0, maximum: 255 },
+    ignoreTransparentRgb: { type: 'boolean' }, expect: { type: 'string', enum: ['match', 'different'] }
+  }, ['referencePath', 'candidatePath'], true),
+  ...deepTools(transport).map(t => tool(t.name, t.description, t.properties, t.required, t.readOnly))
 ];
+function argumentError(schema, value, label = '') {
+  const subject = label || 'arguments';
+  if (schema.oneOf) {
+    const errors = schema.oneOf.map(choice => argumentError(choice, value, label));
+    return errors.filter(error => error === null).length === 1 ? null : 'Invalid argument: ' + subject + ' (' + errors.filter(Boolean).join('; ') + ')';
+  }
+  const valid = schema.type === 'object' ? value !== null && typeof value === 'object' && !Array.isArray(value) :
+    schema.type === 'array' ? Array.isArray(value) : schema.type === 'integer' ? Number.isSafeInteger(value) :
+    schema.type === 'number' ? Number.isFinite(value) : typeof value === schema.type;
+  if (!valid) return label ? 'Invalid argument: ' + label : 'Arguments must be an object';
+  const limits = schema.type === 'array' || schema.type === 'string' ? value.length : value;
+  if (limits < (schema.minimum ?? schema.minItems ?? schema.minLength) ||
+      limits > (schema.maximum ?? schema.maxItems) || (schema.enum && !schema.enum.includes(value))) {
+    return 'Invalid argument: ' + subject;
+  }
+  if (schema.type === 'object') {
+    const prefix = label ? label + '.' : '';
+    for (const key of schema.required) if (!Object.hasOwn(value, key)) return 'Missing argument: ' + prefix + key;
+    for (const [key, child] of Object.entries(value)) {
+      if (!Object.hasOwn(schema.properties, key)) return 'Unknown argument: ' + prefix + key;
+      const error = argumentError(schema.properties[key], child, prefix + key);
+      if (error) return error;
+    }
+  }
+  if (schema.type === 'array') {
+    for (let index = 0; index < value.length; index++) {
+      const error = argumentError(schema.items, value[index], label + '[' + index + ']');
+      if (error) return error;
+    }
+  }
+  return null;
+}
 function validate(name, args) {
   const t = TOOLS.find(x => x.name === name);
   if (!t) throw new Error('Unknown tool: ' + name);
-  if (!args || typeof args !== 'object' || Array.isArray(args)) throw new Error('Arguments must be an object');
-  for (const k of t.inputSchema.required) if (!(k in args)) throw new Error('Missing argument: ' + k);
-  for (const [k, v] of Object.entries(args)) {
-    const s = t.inputSchema.properties[k];
-    if (!s) throw new Error('Unknown argument: ' + k);
-    const valid = s.type === 'array' ? Array.isArray(v) && v.every(x => typeof x === 'string' && x.length > 0) :
-      s.type === 'integer' ? Number.isSafeInteger(v) : s.type === 'number' ? typeof v === 'number' && Number.isFinite(v) : typeof v === s.type;
-    if (!valid || (s.minLength && !v.length) || (s.minimum !== undefined && v < s.minimum) ||
-        (s.maximum !== undefined && v > s.maximum) || (s.enum && !s.enum.includes(v))) throw new Error('Invalid argument: ' + k);
-  }
+  const error = argumentError(t.inputSchema, args);
+  if (error) throw new Error(error);
 }
 function absolute(p, label) {
   if (!p || !path.isAbsolute(p)) throw new Error(label + ' must be an absolute path');
@@ -107,6 +178,13 @@ export function macBundleAerenderCandidates(root, entries) {
 async function discover(a) {
   const roots = a.roots || (process.platform === 'win32' ? ['C:/Program Files/Adobe', 'D:/Program Files/Adobe', 'E:/Program Files/Adobe'] : ['/Applications']);
   const installations = [];
+  // Configured executables can live outside the standard Adobe install roots.
+  // Keep an explicit roots query scoped to those roots.
+  if (!a.roots) {
+    for (const [candidate, name] of [[process.env.AE_MCP_AFTERFX, /^AfterFX\.(exe|com)$/i], [process.env.AE_MCP_AERENDER, /^aerender(\.exe)?$/i]]) {
+      if (candidate && path.isAbsolute(candidate) && name.test(path.basename(candidate)) && (await fs.stat(candidate).catch(() => null))?.isFile()) installations.push(path.resolve(candidate));
+    }
+  }
   for (const root of roots) {
     absolute(root, 'root');
     const entries = await fs.readdir(root, { withFileTypes: true }).catch(() => []);
@@ -156,12 +234,18 @@ export async function cdpEvaluate(a) {
     let done = false;
     const timer = setTimeout(() => finish(new Error('CEP/CDP timeout; host or panel operation may still execute. Do not retry mutations.')), a.timeoutMs || 30000);
     function finish(error, value) { if (done) return; done = true; clearTimeout(timer); socket.close(); error ? reject(error) : resolve(value); }
-    socket.addEventListener('open', () => socket.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression: a.expression, awaitPromise: true, returnByValue: true } })));
+    socket.addEventListener('open', () => {
+      try {
+        socket.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression: a.expression, awaitPromise: true, returnByValue: true } }));
+        a.onDispatch?.();
+      } catch (e) { finish(e); }
+    });
     socket.addEventListener('error', () => finish(new Error('CEP debug websocket error')));
     socket.addEventListener('close', () => { if (!done) finish(new Error('CEP debug websocket closed before response')); });
     socket.addEventListener('message', e => {
       let data; try { data = JSON.parse(e.data); } catch { return; }
       if (data.id !== 1) return;
+      a.onResponse?.();
       if (data.error || data.result?.exceptionDetails) return finish(new Error(JSON.stringify(data.error || data.result.exceptionDetails)));
       const remote = data.result?.result;
       if (!remote) return finish(new Error('CDP response missing result'));
@@ -212,31 +296,50 @@ async function executeJsx(a) {
   const mode = a.transport || 'cli';
   const isolated = a.launchMode === 'isolated';
   if (isolated && mode !== 'cli') throw new Error('launchMode isolated requires CLI transport');
+  if (a.continueAfterCrash && mode !== 'cli') throw new Error('continueAfterCrash requires Windows CLI startup');
   let launcher;
   if (mode === 'cli') {
     if (process.platform !== 'win32') throw new Error('Bundled CLI delivery currently supports Windows. Use CEP CDP on other hosts.');
     launcher = await executable(a.afterfxPath || process.env.AE_MCP_AFTERFX, /^AfterFX\.(exe|com)$/i);
+    if (a.continueAfterCrash && /\.com$/i.test(launcher)) {
+      launcher = await executable(path.join(path.dirname(launcher), 'AfterFX.exe'), /^AfterFX\.exe$/i);
+    }
   } else if (!Number.isSafeInteger(a.port) || !a.targetId) throw new Error('CDP requires port and exact targetId');
   let code = a.code;
   if (a.scriptPath) { const p = absolute(a.scriptPath, 'scriptPath'); await fs.access(p); code = 'return $.evalFile(new File(' + JSON.stringify(p.replace(/\\/g, '/')) + '));'; }
   const dir = await runDirectory(a), runId = path.basename(dir), resultPath = path.join(dir, 'host-result.json'), scriptPath = path.join(dir, 'probe.jsx');
   const wrapper = hostWrapper({ runId, code, resultPath: mode === 'cli' ? resultPath.replace(/\\/g, '/') : null, undoGroup: a.undoGroup, isolated, verifyCode: a.verifyCode });
-  const launchArgs = mode === 'cli' ? [...(isolated ? ['-m', '-noui'] : []), '-r', scriptPath] : null;
+  const launchArgs = mode === 'cli' ? jsxLaunchArgs(scriptPath, isolated, a.continueAfterCrash) : null;
   await fs.writeFile(scriptPath, wrapper, 'utf8');
   const startedAt = Date.now();
   await jsonWrite(path.join(dir, 'request.json'), { runId, transport: mode, launchMode: a.launchMode || 'existing', startedAt, scriptPath, resultPath, launcher, launchArgs, port: a.port, targetId: a.targetId });
+  return withHostLock({ runId, transport: mode, resultPath, port: a.port, targetId: a.targetId, launcher, launchMode: a.launchMode || 'existing' }, lock =>
+    deliverJsx(a, { mode, launcher, launchArgs, wrapper, dir, runId, scriptPath, resultPath, startedAt: Date.now() }, lock),
+  !a.readOnly);
+}
+
+export function jsxLaunchArgs(scriptPath, isolated, continueAfterCrash) {
+  return [...(isolated ? ['-m', '-noui'] : []), ...(continueAfterCrash ? ['-noerr'] : []), '-r', scriptPath];
+}
+
+async function deliverJsx(a, delivery, lock) {
+  const { mode, launcher, launchArgs, wrapper, dir, runId, scriptPath, resultPath, startedAt } = delivery;
   let payload;
   if (mode === 'cdp') {
-    const expression = `new Promise(function(resolve,reject){if(!window.__adobe_cep__||typeof window.__adobe_cep__.evalScript!=='function'){reject(new Error('CEP host bridge unavailable'));return;}window.__adobe_cep__.evalScript(${JSON.stringify(wrapper)},function(v){resolve(v);});})`;
+    const expected = JSON.stringify(a.expectedExtensionId || null);
+    const expression = `new Promise(function(resolve){var cep=window.__adobe_cep__,expected=${expected};if(!cep||typeof cep.evalScript!=='function'){resolve({refused:'CEP host bridge unavailable'});return;}if(expected&&(typeof cep.getExtensionId!=='function'||cep.getExtensionId()!==expected)){resolve({refused:'CEP extension ID does not match'});return;}var id=${JSON.stringify(runId)};cep.evalScript(${JSON.stringify(wrapper)},function(v){window.__aEffectMcpReceiptV1={runId:id,payload:v};resolve({payload:v});});})`;
     try {
-      const r = await cdpEvaluate({ ...a, expression });
-      payload = JSON.parse(r.value); await jsonWrite(resultPath, payload);
+      const r = await cdpEvaluate({ ...a, expression, onDispatch: lock.dispatched });
+      if (r.value?.refused) { lock.terminal(); throw new Error(r.value.refused); }
+      payload = JSON.parse(r.value?.payload ?? r.value);
+      await jsonWrite(resultPath, payload);
     } catch (e) { throw new Error(e.message + '; probe=' + scriptPath + '; execution state may be unknown'); }
   } else {
     const stdout = await fs.open(path.join(dir, 'afterfx.stdout.log'), 'a');
     const stderr = await fs.open(path.join(dir, 'afterfx.stderr.log'), 'a');
     const child = spawn(launcher, launchArgs, { windowsHide: true, shell: false, stdio: ['ignore', stdout.fd, stderr.fd] });
     let launchError, exitCode = null;
+    child.on('spawn', lock.dispatched);
     child.on('error', e => { launchError = e; }); child.on('exit', c => { exitCode = c; }); child.unref();
     await stdout.close(); await stderr.close();
     const deadline = startedAt + (a.timeoutMs || 30000);
@@ -251,8 +354,15 @@ async function executeJsx(a) {
     await jsonWrite(path.join(dir, 'delivery.json'), { runId, launcherPid: child.pid, launcherExitCode: exitCode, resultProduced: !!payload });
     if (!payload) throw new Error('AE delivery timeout; execution may still be active. Do not retry mutations. Check AE readiness and file-write preference. result=' + resultPath);
   }
-  if (payload.runId !== runId || !payload.aeVersion || !['complete', 'failed'].includes(payload.stage) || typeof payload.success !== 'boolean') throw new Error('Invalid/stale AE result: ' + resultPath);
+  if (!terminalJsxResult(payload, runId)) throw new Error('Invalid/stale AE result: ' + resultPath);
+  lock.terminal();
   return { ...payload, resultPath, scriptPath, evidenceLevel: 'live-host', verifiedScope: payload.success && payload.verificationStatus === 'passed' ? 'Host invocation and supplied postcondition passed; validate its coverage and rendered pixels separately.' : 'Feature correctness is not established; inspect the host result and verification status.' };
+}
+
+async function evaluatePanel(a) {
+  const runId = 'panel-' + crypto.randomUUID();
+  return withHostLock({ runId, transport: 'cdp-panel', port: a.port, targetId: a.targetId }, lock =>
+    cdpEvaluate({ ...a, onDispatch: lock.dispatched, onResponse: lock.terminal }));
 }
 const TEST_ROOT = path.join(os.tmpdir(), 'AEffectMCP-managed-tests');
 async function createTestSession(collaboration = false) {
@@ -281,11 +391,44 @@ async function jsxStatus(a) {
   const request = JSON.parse(await fs.readFile(path.join(dir, 'request.json'), 'utf8'));
   let result;
   try { result = JSON.parse((await fs.readFile(resultPath, 'utf8')).replace(/^\uFEFF/, '')); }
-  catch (e) { if (e.code === 'ENOENT' || e instanceof SyntaxError) return { state: 'unknown', resultPath, message: 'No complete result; operation may still execute. Do not retry mutations.' }; throw e; }
+  catch (e) { if (e.code !== 'ENOENT' && !(e instanceof SyntaxError)) throw e; }
+  if (!result && a.checkCdp && request.transport === 'cdp') {
+    const expected = JSON.stringify(request.runId);
+    const expression = `(function(){var receipt=window.__aEffectMcpReceiptV1;return receipt&&receipt.runId===${expected}?receipt.payload:null;})()`;
+    try {
+      const response = await cdpEvaluate({ port: request.port, targetId: request.targetId, expression, timeoutMs: a.cdpTimeoutMs || 1000 });
+      if (response.value) {
+        const candidate = JSON.parse(response.value);
+        if (terminalJsxResult(candidate, request.runId)) {
+          await jsonWrite(resultPath, candidate);
+          result = candidate;
+        }
+      }
+    } catch (error) {
+      return { state: 'unknown', resultPath, message: 'The correlated CEP receipt could not be recovered. ' + error.message };
+    }
+  }
+  if (!result) return { state: 'unknown', resultPath, message: 'No complete result; operation may still execute. Do not retry mutations.' };
   if (result.runId !== request.runId) throw new Error('Stale result runId');
   if (!['complete', 'failed'].includes(result.stage)) return { state: 'pending_or_unknown', resultPath, stage: result.stage, message: 'Do not retry mutations.' };
-  if (!result.aeVersion || typeof result.success !== 'boolean') throw new Error('Invalid host result');
+  if (!terminalJsxResult(result, request.runId)) throw new Error('Invalid host result');
   return { ...result, resultPath, state: result.success ? 'complete' : 'failed', evidenceLevel: 'live-host' };
+}
+function terminalJsxResult(result, runId) {
+  return result?.runId === runId && typeof result.aeVersion === 'string' && result.aeVersion.length > 0 &&
+    ((result.stage === 'complete' && result.success === true) || (result.stage === 'failed' && result.success === false));
+}
+async function inspectStartupDialog(a) {
+  const args = ['-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass', '-File', path.join(HERE, 'ae-startup-recovery.ps1'), '-AttemptPath', a.attemptPath];
+  if (a.afterfxPid) args.push('-ProcessId', String(a.afterfxPid));
+  if (a.afterfxPath) args.push('-AfterfxPath', a.afterfxPath);
+  try {
+    const { stdout } = await executeFile('powershell.exe', args, { windowsHide: true, timeout: a.timeoutMs, maxBuffer: 1024 * 1024 });
+    return JSON.parse(stdout.trim());
+  } catch (error) {
+    // execFile stops only the temporary inspection process at its deadline. AE and the one-click marker survive.
+    throw new Error('AE repair window inspection failed: ' + (error.stderr?.trim() || error.message));
+  }
 }
 async function diagnostics(a) {
   if (process.platform !== 'win32') throw new Error('Bundled diagnostic collector requires Windows');
@@ -296,6 +439,19 @@ async function diagnostics(a) {
   await jsonWrite(path.join(dir, 'collector-process.json'), r);
   if (r.exitCode !== 0) throw new Error('Collector failed: ' + r.stderr + '; evidence=' + dir);
   return { outputPath, evidenceLevel: 'diagnostic-inventory', data: JSON.parse((await fs.readFile(outputPath, 'utf8')).replace(/^\uFEFF/, '')) };
+}
+async function compareFrames(a) {
+  const files = [absolute(a.referencePath, 'referencePath'), absolute(a.candidatePath, 'candidatePath')];
+  for (const file of files) {
+    const stat = await fs.stat(file);
+    if (!stat.isFile() || stat.size > 128 * 1024 * 1024) throw new Error('Frame must name a regular PNG or TIFF file up to 128 MiB');
+  }
+  const python = a.pythonPath ? await executable(a.pythonPath, /^python(?:3(?:\.\d+)?)?(?:\.exe)?$/i) : process.platform === 'win32' ? 'python' : 'python3';
+  const r = await capture(python, [path.join(HERE, 'compare-render-frames.py'), ...files, String(a.tolerance ?? 0), String(!!a.ignoreTransparentRgb)], 45000);
+  if (r.exitCode !== 0) throw new Error('Frame comparison failed: ' + r.stderr.trim());
+  const data = JSON.parse(r.stdout.trim());
+  const expect = a.expect || 'match';
+  return { ...data, success: data.matches === (expect === 'match'), expect, evidenceLevel: 'decoded-pixel-comparison', referencePath: files[0], candidatePath: files[1] };
 }
 async function renderStart(a) {
   const aerender = await executable(a.aerenderPath || process.env.AE_MCP_AERENDER, /^aerender(\.exe)?$/i);
@@ -346,14 +502,32 @@ export async function callTool(name, args = {}) {
   switch (name) {
     case 'ae_discover': return discover(args);
     case 'ae_cep_targets': return { port: args.port, targets: await targets(args.port) };
-    case 'ae_inspect_host': return executeJsx({ ...args, code: INSPECT.replace('__LIMIT__', String(args.maxItems || 100)).replace('__EFFECTS__', String(!!args.includeEffects)) });
+    case 'ae_inspect_host': return executeJsx({ ...args, readOnly: true, code: INSPECT.replace('__LIMIT__', String(args.maxItems || 100)).replace('__EFFECTS__', String(!!args.includeEffects)) });
     case 'ae_execute_jsx': return executeJsx(args);
-    case 'ae_evaluate_panel': return cdpEvaluate(args);
+    case 'ae_evaluate_panel': return evaluatePanel(args);
+    case 'ae_start_host': return executeJsx({ ...args, code: 'return {ready:true,projectPath:app.project.file?app.project.file.fsName:null};' });
+    case 'ae_cep_bridge_status': return cepBridgeStatus(args, executeJsx);
+    case 'ae_cep_call_host': return cepCallHost(args, executeJsx);
+    case 'ae_native_call': return callNative(args, executeJsx, runDirectory);
+    case 'ae_native_status': return nativeStatus(args);
+    case 'ae_aex_inspect': return inspectAex(args);
+    case 'ae_create_effect_fixture': return effectFixture(args, createTestSession, executeJsx);
+    case 'ae_compare_render_frames': return compareFrames(args);
+    case 'ae_effect_registry': {
+      const matches = JSON.stringify(args.matchNames).replace(/[\u007f-\uffff]/g, ch => '\\u' + ch.charCodeAt(0).toString(16).padStart(4, '0'));
+      return executeJsx({ ...args, readOnly: true, code: 'var names=' + matches +
+        ',all=app.effects,result=[];for(var i=0;i<names.length;i++){var hit=null;for(var j=0;j<all.length;j++){var p=all[j];if(p.matchName===names[i]){hit={matchName:p.matchName,displayName:p.displayName,category:p.category,version:p.version};break;}}result.push({requestedMatchName:names[i],effect:hit});}return {rows:result};' });
+    }
+    case 'ae_host_lock_status': return hostLockStatus();
+    case 'ae_host_lock_resolve': return hostLockResolve(args, jsxStatus);
+    case 'ae_recover_startup':
+      if (process.platform !== 'win32') throw new Error('Existing AE repair-window recovery currently requires Windows');
+      return recoverStartup(args, { inspectDialog: inspectStartupDialog, jsxStatus });
     case 'ae_collect_diagnostics': return diagnostics(args);
     case 'ae_render_start': return renderStart(args);
     case 'ae_test_session_create': return createTestSession();
     case 'ae_test_cleanup': return cleanupTestSessions(args);
-    case 'ae_jsx_status': return jsxStatus(args);
+    case 'ae_jsx_status': return jsxStatus({ ...args, checkCdp: true });
     case 'ae_collab_create': return collabCreate(args, createTestSession, executeJsx);
     case 'ae_collab_status': return collabStatus(args);
     case 'ae_collab_claim': return collabClaim(args);
@@ -363,6 +537,7 @@ export async function callTool(name, args = {}) {
     case 'ae_collab_close': return collabClose(args);
     case 'ae_collab_resolve': return collabResolve(args);
     case 'ae_render_status': return JSON.parse(await fs.readFile(absolute(args.jobPath, 'jobPath'), 'utf8'));
+    default: return callDeepTool(name, args, executeJsx);
   }
 }
 async function stdioServer() {
@@ -377,7 +552,7 @@ async function stdioServer() {
       if (request.method === 'initialize') {
         initialized = true;
         const requested = request.params?.protocolVersion;
-        result = { protocolVersion: SUPPORTED.includes(requested) ? requested : SUPPORTED[0], capabilities: { tools: { listChanged: false } }, serverInfo: { name: 'AEffectMCP', version: '1.4.0', icons: ICONS },
+        result = { protocolVersion: SUPPORTED.includes(requested) ? requested : SUPPORTED[0], capabilities: { tools: { listChanged: false } }, serverInfo: { name: 'AEffectMCP', version: '1.6.0', icons: ICONS },
           instructions: 'Control Adobe After Effects through JSX, CEP CDP and aerender without computer use. Discover exact executables and CEP target first. Preserve user projects and sessions. Timeout does not cancel a mutation; never blindly retry it. For multi-agent test collaboration use ae_collab_create with sourceProjectPath for a snapshot of an existing saved project (never open or save the original), or omit it for a new test project; claim a composition per agent, coordinate through notes, execute verified changes through ae_collab_run, and release claims before closing. All agents must use this cooperative API; locks do not restrict arbitrary JSX or external AE processes. For isolated JSX/AEX tests create a managed temporary test session, save its project at projectPath and use sessionDir as workDir. Cleanup only through ae_test_cleanup; preserve requested deliverables. Use verifyCode for postcondition assertions. Host execution alone does not prove effects. Timeout is unknown, never blindly retry. Report source, installed, loader, live-host and pixel/render proof separately. Execute destructive actions only within user authorization.' };
       } else if (request.method === 'ping') result = {};
       else if (!initialized) { reply({ id: request.id, error: { code: -32002, message: 'Initialize first' } }); return; }
@@ -394,7 +569,7 @@ async function stdioServer() {
     try { request = JSON.parse(line); } catch { reply({ id: null, error: { code: -32700, message: 'Parse error' } }); continue; }
     if (!request || request.jsonrpc !== '2.0' || typeof request.method !== 'string' || Array.isArray(request)) { reply({ id: request?.id ?? null, error: { code: -32600, message: 'Invalid request' } }); continue; }
     if (!('id' in request)) continue;
-    const queued = initialized && request.method === 'tools/call' && !['ae_render_status', 'ae_collab_status', 'ae_jsx_status'].includes(request.params?.name);
+    const queued = initialized && request.method === 'tools/call' && !['ae_render_status', 'ae_collab_status', 'ae_jsx_status', 'ae_host_lock_status', 'ae_native_status', 'ae_recover_startup'].includes(request.params?.name);
     const task = queued ? toolQueue.then(() => handle(request)) : handle(request);
     if (queued) toolQueue = task.catch(() => {});
     pending.add(task);
